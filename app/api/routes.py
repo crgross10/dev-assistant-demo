@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException
+from httpx import HTTPError
 from pydantic import BaseModel, Field
 
 from app.agents.baseline import ask_without_tools
@@ -29,6 +30,8 @@ async def ask(payload: AskRequest):
         return _normalize_result(await ask_agent(payload.question, payload.repository))
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Falha de comunicação: {exc}") from exc
 
 
 @router.post("/compare")
