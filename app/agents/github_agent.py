@@ -5,7 +5,8 @@ from langchain.agents import create_agent
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
-from app.agents.prompts import SYSTEM_PROMPT
+from app.agents.prompts import SPECIALIST_SYSTEM_PROMPT
+from app.agents.specialist_tools import calculate_issue_priority
 
 
 def _required_env(name: str) -> str:
@@ -30,7 +31,6 @@ def _content_to_text(content: Any) -> str:
 
 
 def _usage_from_messages(messages: list[Any]) -> dict[str, Any]:
-    # Normalizado pelo LangChain quando o provedor fornece usage_metadata.
     for message in reversed(messages):
         usage = getattr(message, "usage_metadata", None)
         if usage:
@@ -40,6 +40,14 @@ def _usage_from_messages(messages: list[Any]) -> dict[str, Any]:
         if usage:
             return dict(usage)
     return {}
+
+
+def _tool_call_trace(messages: list[Any]) -> list[dict[str, Any]]:
+    trace = []
+    for message in messages:
+        for call in (getattr(message, "tool_calls", None) or []):
+            trace.append({"tool": call.get("name", "unknown"), "arguments": call.get("args", {})})
+    return trace
 
 
 async def ask_agent(question: str, repository: str | None = None):
@@ -58,30 +66,33 @@ async def ask_agent(question: str, repository: str | None = None):
             },
         }
     })
-    tools = await mcp.get_tools()
-    if not tools:
+    github_tools = await mcp.get_tools()
+    if not github_tools:
         raise RuntimeError("GitHub MCP não retornou ferramentas; verifique token e permissões.")
 
-    llm = ChatGoogleGenerativeAI(
-        model=model_name,
-        google_api_key=google_api_key,
-        temperature=0,
-    )
-    agent = create_agent(llm, tools, system_prompt=SYSTEM_PROMPT)
+    # Gemini recebe os schemas das funções e decide quais executar.
+    # As ferramentas GitHub são remotas via MCP; a pontuação é uma função local.
+    tools = [*github_tools, calculate_issue_priority]
+    model = ChatGoogleGenerativeAI(model=model_name, google_api_key=google_api_key, temperature=0)
+    specialist = create_agent(model=model, tools=tools, system_prompt=SPECIALIST_SYSTEM_PROMPT)
 
     target_repo = repository or os.getenv("GITHUB_REPO", "")
     prompt = question
     if target_repo:
-        prompt += f" Restrinja a análise ao repositório {target_repo}."
-    prompt += " Apenas consulte dados; não faça alterações."
-
-    state = await agent.ainvoke({"messages": [{"role": "user", "content": prompt}]})
+        prompt += f" Repositório alvo: {target_repo}."
+    prompt += (
+        " Consulte issues reais via GitHub MCP antes de concluir. Quando houver dados suficientes, "
+        "chame calculate_issue_priority para pontuar as issues recomendadas. Apenas leitura."
+    )
+    state = await specialist.ainvoke({"messages": [{"role": "user", "content": prompt}]})
     messages = state.get("messages", [])
     final_message = messages[-1] if messages else None
     return {
         "answer": _content_to_text(getattr(final_message, "content", "")),
         "usage": _usage_from_messages(messages),
         "tools_available": [tool.name for tool in tools],
+        "tool_calls": _tool_call_trace(messages),
+        "specialist": "GitHub Issue Triage Specialist",
         "provider": "Google Gemini",
         "model": model_name,
     }
