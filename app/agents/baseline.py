@@ -65,7 +65,7 @@ async def ask_without_tools(question: str, repository: str | None = None) -> dic
             if len(batch) < 100:
                 break
             if page == 3:
-                truncated = True
+                truncated = 'rel="next"' in response.headers.get("Link", "")
 
     issue_context = (
         json.dumps(issues, ensure_ascii=False)
