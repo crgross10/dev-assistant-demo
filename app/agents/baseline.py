@@ -1,3 +1,4 @@
+import json
 import os
 from typing import Any
 
@@ -5,8 +6,17 @@ import httpx
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from app.agents.github_agent import _content_to_text, _required_env
-from app.agents.prompts import SPECIALIST_SYSTEM_PROMPT
 from app.services.token_metrics import aggregate_message_usage
+
+
+BASELINE_SYSTEM_PROMPT = """
+Você é um especialista em triagem técnica de issues de software.
+Analise somente as issues fornecidas no contexto. Você não dispõe de ferramentas e não deve
+afirmar que consultou o GitHub por Function Calling ou MCP.
+Avalie impacto, urgência, alcance e existência de workaround quando os dados permitirem.
+Diferencie fatos observados, inferências e informações ausentes. Não invente fatos nem métricas.
+Responda em português, com prioridade, justificativa, riscos e próximos passos.
+""".strip()
 
 
 async def ask_without_tools(question: str, repository: str | None = None) -> dict[str, Any]:
@@ -38,7 +48,7 @@ async def ask_without_tools(question: str, repository: str | None = None) -> dic
                     f"Falha ao carregar issues do GitHub ({response.status_code}): {response.text[:500]}"
                 )
             batch = response.json()
-            page_issues = [
+            issues.extend(
                 {
                     "number": item.get("number"),
                     "title": item.get("title"),
@@ -51,26 +61,23 @@ async def ask_without_tools(question: str, repository: str | None = None) -> dic
                 }
                 for item in batch
                 if "pull_request" not in item
-            ]
-            issues.extend(page_issues)
+            )
             if len(batch) < 100:
                 break
             if page == 3:
                 truncated = True
 
-    if not issues:
-        issue_context = "Nenhuma issue aberta foi encontrada."
-    else:
-        issue_context = __import__("json").dumps(issues, ensure_ascii=False)
-
+    issue_context = (
+        json.dumps(issues, ensure_ascii=False)
+        if issues
+        else "Nenhuma issue aberta foi encontrada."
+    )
     prompt = (
-        f"{SPECIALIST_SYSTEM_PROMPT}\n\n"
+        f"{BASELINE_SYSTEM_PROMPT}\n\n"
         f"REPOSITÓRIO: {target_repo}\n"
-        f"ISSUES ABERTAS (dados carregados pela aplicação; não há ferramentas disponíveis):\n"
-        f"{issue_context}\n\n"
+        f"ISSUES ABERTAS (dados carregados pela aplicação):\n{issue_context}\n\n"
         f"SOLICITAÇÃO: {question}\n"
-        "Analise somente os dados fornecidos. Não afirme que consultou o GitHub por ferramentas. "
-        "Diferencie fatos de inferências e informe se o conjunto foi limitado."
+        "Analise somente os dados fornecidos e informe se o conjunto foi limitado."
     )
     model = ChatGoogleGenerativeAI(model=model_name, google_api_key=api_key, temperature=0)
     response = await model.ainvoke(prompt)
