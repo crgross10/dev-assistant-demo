@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "github": {
+        "type": "remote",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "oauth": false,
+        "headers": {
+          "Authorization": "Bearer {env:GITHUB_TOKEN}",
+          "X-MCP-Toolsets": "issues,pull_requests,repos",
+          "X-MCP-Readonly": "true"
+        }
+      }
+    }
+  }
+}
