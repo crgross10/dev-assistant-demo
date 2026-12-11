@@ -7,6 +7,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from app.agents.prompts import SPECIALIST_SYSTEM_PROMPT
 from app.agents.specialist_tools import calculate_issue_priority
+from app.services.token_metrics import aggregate_message_usage
 
 
 def _required_env(name: str) -> str:
@@ -28,18 +29,6 @@ def _content_to_text(content: Any) -> str:
                 parts.append(item)
         return "\n".join(part for part in parts if part)
     return str(content)
-
-
-def _usage_from_messages(messages: list[Any]) -> dict[str, Any]:
-    for message in reversed(messages):
-        usage = getattr(message, "usage_metadata", None)
-        if usage:
-            return dict(usage)
-        metadata = getattr(message, "response_metadata", None) or {}
-        usage = metadata.get("usage_metadata") or metadata.get("token_usage")
-        if usage:
-            return dict(usage)
-    return {}
 
 
 def _tool_call_trace(messages: list[Any]) -> list[dict[str, Any]]:
@@ -70,8 +59,6 @@ async def ask_agent(question: str, repository: str | None = None):
     if not github_tools:
         raise RuntimeError("GitHub MCP não retornou ferramentas; verifique token e permissões.")
 
-    # Gemini recebe os schemas das funções e decide quais executar.
-    # As ferramentas GitHub são remotas via MCP; a pontuação é uma função local.
     tools = [*github_tools, calculate_issue_priority]
     model = ChatGoogleGenerativeAI(model=model_name, google_api_key=google_api_key, temperature=0)
     specialist = create_agent(model=model, tools=tools, system_prompt=SPECIALIST_SYSTEM_PROMPT)
@@ -87,12 +74,21 @@ async def ask_agent(question: str, repository: str | None = None):
     state = await specialist.ainvoke({"messages": [{"role": "user", "content": prompt}]})
     messages = state.get("messages", [])
     final_message = messages[-1] if messages else None
+    usage = aggregate_message_usage(messages)
+    if usage:
+        usage["model_calls"] = sum(
+            1 for message in messages
+            if getattr(message, "type", "") == "ai"
+            or message.__class__.__name__ == "AIMessage"
+        )
+
     return {
         "answer": _content_to_text(getattr(final_message, "content", "")),
-        "usage": _usage_from_messages(messages),
+        "usage": usage,
         "tools_available": [tool.name for tool in tools],
         "tool_calls": _tool_call_trace(messages),
         "specialist": "GitHub Issue Triage Specialist",
         "provider": "Google Gemini",
         "model": model_name,
+        "mode": "function_calling",
     }
